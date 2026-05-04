@@ -1,0 +1,44 @@
+version: "3.9"
+
+# Shared local dev infrastructure — start this before any project that needs Redis or MailHog.
+#   cd ../infra && docker-compose up -d
+#
+# Any project that wants to join this network adds to its own docker-compose.yml:
+#   networks:
+#     dev_infra:
+#       external: true
+#
+# Reach Redis at:   redis://dev_redis:6379/0
+# Reach MailHog at: smtp://dev_mailhog:1025  (UI: http://localhost:8025)
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: dev_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - dev_infra
+
+  mailhog:
+    image: mailhog/mailhog:latest
+    container_name: dev_mailhog
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # Web UI → http://localhost:8025
+    networks:
+      - dev_infra
+
+networks:
+  dev_infra:
+    name: dev_infra
+
+volumes:
+  redis_data:
