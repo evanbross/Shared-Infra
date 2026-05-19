@@ -1,0 +1,31 @@
+{
+  "admin": {
+    "listen": "0.0.0.0:2019"
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "dev": {
+          "listen": [":80"],
+          "routes": [
+            {
+              "@id": "mailhog",
+              "match": [{"host": ["mailhog.localhost"]}],
+              "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "dev_mailhog:8025"}]}]
+            },
+            {
+              "@id": "minio-console",
+              "match": [{"host": ["minio.localhost"]}],
+              "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "dev_minio:9001"}]}]
+            },
+            {
+              "@id": "minio-api",
+              "match": [{"host": ["minio-api.localhost"]}],
+              "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "dev_minio:9000"}]}]
+            }
+          ]
+        }
+      }
+    }
+  }
+}
