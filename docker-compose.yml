@@ -9,7 +9,7 @@
 # Reach Redis at:        redis://dev_redis:6379/0
 # Reach MailHog at:      smtp://dev_mailhog:1025  (UI: http://mailhog.localhost)
 # Reach MinIO at:        http://minio-api.localhost  (Console: http://minio.localhost)
-# Caddy admin API:       http://localhost:2019
+# Caddy admin API:       http://localhost:2101
 #
 # Apps on the host register themselves at startup via the Caddy admin API (caddy_registry.py).
 # Routes are in-memory only — apps re-register on their next restart if Caddy is restarted.
@@ -20,7 +20,7 @@ services:
     container_name: dev_caddy
     ports:
       - "80:80"
-      - "2019:2019"   # admin API — used by apps to register/deregister routes
+      - "2101:2019"   # admin API — used by apps to register/deregister routes
     volumes:
       - ./caddy.json:/etc/caddy/config.json:ro
       - caddy_data:/data
@@ -55,7 +55,7 @@ services:
     container_name: dev_mailhog
     ports:
       - "1025:1025"   # SMTP
-      - "8085:8025"   # Web UI → http://localhost:8085
+      - "8290:8025"   # Web UI → http://localhost:8290
     networks:
       - dev_infra
 
