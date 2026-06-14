@@ -67,7 +67,7 @@ def register(
     name: str,
     port: int,
     *,
-    admin_url: str = "http://localhost:2101",
+    admin_url: str = "http://localhost:3019",
     upstream_host: str = _UPSTREAM_HOST,
     server: str = _CADDY_SERVER,
 ) -> None:
@@ -98,7 +98,7 @@ def register(
         logger.warning("Caddy: could not register %s (Caddy running?): %s", name, exc)
 
 
-def deregister(name: str, *, admin_url: str = "http://localhost:2101") -> None:
+def deregister(name: str, *, admin_url: str = "http://localhost:3019") -> None:
     """Remove name.localhost route from Caddy. Safe to call if not registered."""
     route_id = f"app-{name}"
     req = urllib.request.Request(f"{admin_url}/id/{route_id}", method="DELETE")
