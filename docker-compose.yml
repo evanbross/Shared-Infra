@@ -23,7 +23,7 @@ services:
     container_name: dev_caddy
     ports:
       - "80:80"
-      - "3019:2019"   # admin API — used by apps to register/deregister routes
+      - "2019:2019"   # admin API — used by apps to register/deregister routes
     volumes:
       - ./caddy.json:/etc/caddy/config.json:ro
       - caddy_data:/data
