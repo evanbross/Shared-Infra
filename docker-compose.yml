@@ -9,10 +9,14 @@
 # Reach Redis at:        redis://dev_redis:6379/0
 # Reach MailHog at:      smtp://dev_mailhog:1025  (UI: http://mailhog.localhost)
 # Reach MinIO at:        http://minio-api.localhost  (Console: http://minio.localhost)
-# Caddy admin API:       http://localhost:3019
-#   (not 2101/2019 — those fall in Windows' Hyper-V dynamic port exclusion
-#   range and Docker can't bind them; check with
-#   `netsh int ipv4 show excludedportrange protocol=tcp`)
+# Caddy admin API:       http://localhost:7019
+#   (not 2019/2101/3019 — those fall in Windows' Hyper-V dynamic port
+#   exclusion ranges and Docker can't bind them. These ranges shift over time
+#   (e.g. after a reboot or WSL restart), so if the caddy container fails to
+#   start with a "not available"/"forbidden by its access permissions" error,
+#   re-check with `netsh int ipv4 show excludedportrange protocol=tcp` and
+#   pick a new host port that falls outside every listed range, then update
+#   both the port mapping below and _ADMIN_PORTS in caddy_registry.py.)
 #
 # Apps on the host register themselves at startup via the Caddy admin API (caddy_registry.py).
 # Routes are in-memory only — apps re-register on their next restart if Caddy is restarted.
@@ -23,7 +27,8 @@ services:
     container_name: dev_caddy
     ports:
       - "80:80"
-      - "2019:2019"   # admin API — used by apps to register/deregister routes
+      # ai: claude-sonnet-5 | 2026-07-29
+      - "7019:2019"   # admin API — used by apps to register/deregister routes
     volumes:
       - ./caddy.json:/etc/caddy/config.json:ro
       - caddy_data:/data

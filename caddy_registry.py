@@ -73,10 +73,13 @@ _ADMIN_ALIAS_ROUTE_ID = "app-caddy-admin"
 
 # Host-mapped admin-API ports to try, in order. Caddy's admin API listens on
 # 2019 inside the container (caddy.json), but on Windows that port can fall
-# inside the Hyper-V dynamic port exclusion range, forcing docker-compose to
-# remap it to 3019 (or another port) on the host side. Add more candidates
-# here if a given machine needs yet another remap.
-_ADMIN_PORTS: list[int] = [2019, 3019]
+# inside a Hyper-V dynamic port exclusion range, forcing docker-compose to
+# remap it on the host side. These exclusion ranges shift over time (e.g.
+# after a reboot or WSL restart), so past remaps (3019) can themselves become
+# excluded later — add more candidates here if a given machine needs yet
+# another remap. Current docker-compose.yml maps the host side to 7019.
+# ai: claude-sonnet-5 | 2026-07-29
+_ADMIN_PORTS: list[int] = [2019, 3019, 7019]
 
 _resolved_admin_url: str | None = None
 
