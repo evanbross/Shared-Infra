@@ -52,7 +52,10 @@ to know or pass the port; pass admin_url= explicitly only to override.
 Usage:
     from caddy_registry import register, deregister
 
-    register("recipe-app", port=8000)   # → http://recipe-app.localhost
+    if register("recipe-app", port=8000):   # → http://recipe-app.localhost
+        ...
+    else:
+        ...  # Caddy unreachable — fall back to a direct localhost:port URL
     deregister("recipe-app")
 """
 
@@ -158,6 +161,7 @@ def _register_admin_alias(admin_url: str) -> None:
         logger.warning("Caddy: could not register %s alias: %s", _ADMIN_ALIAS_HOST, exc)
 
 
+# ai: claude-sonnet-5 | 2026-07-31
 def register(
     name: str,
     port: int,
@@ -165,8 +169,13 @@ def register(
     admin_url: str | None = None,
     upstream_host: str = _UPSTREAM_HOST,
     server: str = _CADDY_SERVER,
-) -> None:
-    """Register name.localhost → upstream_host:port with Caddy. Idempotent."""
+) -> bool:
+    """Register name.localhost → upstream_host:port with Caddy. Idempotent.
+
+    Returns True if the route was registered, False if Caddy could not be
+    reached — callers must check this rather than assuming success, since a
+    failure here is otherwise silent (logged, not raised).
+    """
     admin_url = admin_url or _resolve_admin_url()
     route_id = f"app-{name}"
     _delete_id(route_id, admin_url=admin_url)
@@ -190,8 +199,10 @@ def register(
     try:
         urllib.request.urlopen(req, timeout=3)
         logger.info("Caddy: registered http://%s.localhost → :%d", name, port)
+        return True
     except urllib.error.URLError as exc:
         logger.warning("Caddy: could not register %s (Caddy running?): %s", name, exc)
+        return False
 
 
 def deregister(name: str, *, admin_url: str | None = None) -> None:
