@@ -57,6 +57,22 @@ Usage:
     else:
         ...  # Caddy unreachable — fall back to a direct localhost:port URL
     deregister("recipe-app")
+
+For apps that need more than one route per name (e.g. path-based routing between
+separate frontend/backend dev servers), build the route JSON yourself and use
+register_route()/delete_route() instead — they share the same admin-URL discovery
+as register()/deregister():
+
+    from caddy_registry import register_route, delete_route, resolve_admin_url
+
+    route = {
+        "@id": "app-myapp-api",
+        "match": [{"host": ["myapp.localhost"], "path": ["/api", "/api/*"]}],
+        "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "host.docker.internal:8000"}]}],
+    }
+    register_route(route)
+    ...
+    delete_route("app-myapp-api")
 """
 
 from __future__ import annotations
@@ -98,7 +114,7 @@ def _probe(url: str) -> bool:
     return True
 
 
-def _resolve_admin_url() -> str:
+def resolve_admin_url() -> str:
     """Find a reachable admin-API URL and cache it for this process.
 
     Prefers the caddy.localhost alias (stable, no port number needed) if a
@@ -106,6 +122,9 @@ def _resolve_admin_url() -> str:
     ports directly and, on success, registers the alias so future callers —
     including other processes and non-Python clients — can skip the probe
     entirely.
+
+    Public so callers building custom routes (see register_route()) can reuse
+    this discovery instead of duplicating it or guessing a port.
     """
     global _resolved_admin_url
     if _resolved_admin_url is not None:
@@ -176,7 +195,7 @@ def register(
     reached — callers must check this rather than assuming success, since a
     failure here is otherwise silent (logged, not raised).
     """
-    admin_url = admin_url or _resolve_admin_url()
+    admin_url = admin_url or resolve_admin_url()
     route_id = f"app-{name}"
     _delete_id(route_id, admin_url=admin_url)
 
@@ -207,7 +226,7 @@ def register(
 
 def deregister(name: str, *, admin_url: str | None = None) -> None:
     """Remove name.localhost route from Caddy. Safe to call if not registered."""
-    admin_url = admin_url or _resolve_admin_url()
+    admin_url = admin_url or resolve_admin_url()
     route_id = f"app-{name}"
     req = urllib.request.Request(f"{admin_url}/id/{route_id}", method="DELETE")
     try:
@@ -218,6 +237,38 @@ def deregister(name: str, *, admin_url: str | None = None) -> None:
             logger.warning("Caddy: unexpected error removing %s: %s", route_id, exc)
     except urllib.error.URLError as exc:
         logger.warning("Caddy: could not deregister %s: %s", name, exc)
+
+
+# ai: claude-sonnet-5 | 2026-08-06
+def register_route(route: dict, *, admin_url: str | None = None, server: str = _CADDY_SERVER) -> bool:
+    """Register a fully custom Caddy route (advanced use — most callers want register()).
+
+    For apps that need more than one host->port mapping, e.g. path-based routing
+    between separate frontend/backend dev servers. The caller supplies the full
+    Caddy route JSON, including a unique "@id".
+    """
+    admin_url = admin_url or resolve_admin_url()
+    route_id = route["@id"]
+    _delete_id(route_id, admin_url=admin_url)
+    req = urllib.request.Request(
+        f"{admin_url}/config/apps/http/servers/{server}/routes",
+        data=json.dumps(route).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(req, timeout=3)
+        logger.info("Caddy: registered route %s", route_id)
+        return True
+    except urllib.error.URLError as exc:
+        logger.warning("Caddy: could not register route %s (Caddy running?): %s", route_id, exc)
+        return False
+
+
+def delete_route(route_id: str, *, admin_url: str | None = None) -> None:
+    """Public wrapper for removing a route registered via register_route()."""
+    admin_url = admin_url or resolve_admin_url()
+    _delete_id(route_id, admin_url=admin_url)
 
 
 def _delete_id(route_id: str, *, admin_url: str) -> None:
