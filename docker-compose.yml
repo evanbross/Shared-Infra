@@ -63,10 +63,10 @@ services:
     container_name: dev_mailhog
     ports:
       - "1025:1025"   # SMTP
-      # ai: claude-sonnet-5 | 2026-08-06
-      - "8380:8025"   # Web UI → http://localhost:8380 (was 8290, which fell inside
-                       # a Windows Hyper-V dynamic port exclusion range — see the
-                       # Caddy admin-port note above for how to re-check/re-pick)
+      # ai: claude-sonnet-5 | 2026-08-13
+      - "8890:8025"   # Web UI → http://localhost:8890 (was 8380, which itself fell
+                       # inside a Windows Hyper-V dynamic port exclusion range — see
+                       # the Caddy admin-port note above for how to re-check/re-pick)
     networks:
       - dev_infra
 
