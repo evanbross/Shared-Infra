@@ -239,6 +239,25 @@ def deregister(name: str, *, admin_url: str | None = None) -> None:
         logger.warning("Caddy: could not deregister %s: %s", name, exc)
 
 
+# ai: claude-sonnet-5 | 2026-09-09
+def route_registered(route_id: str, *, admin_url: str | None = None) -> bool:
+    """True if a route with this @id currently exists in Caddy's config.
+
+    Used by callers that poll for a previously-registered route silently
+    disappearing (e.g. after an independent Caddy container restart), so they
+    know when to re-register. An unreachable admin API or any non-2xx
+    response (including 404) counts as "not registered" — callers fall back
+    to calling register() again, which is idempotent and will itself log a
+    warning if Caddy is genuinely down.
+    """
+    admin_url = admin_url or resolve_admin_url()
+    try:
+        urllib.request.urlopen(f"{admin_url}/id/{route_id}", timeout=3)
+        return True
+    except (urllib.error.HTTPError, urllib.error.URLError):
+        return False
+
+
 # ai: claude-sonnet-5 | 2026-08-06
 def register_route(route: dict, *, admin_url: str | None = None, server: str = _CADDY_SERVER) -> bool:
     """Register a fully custom Caddy route (advanced use — most callers want register()).
