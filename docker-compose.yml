@@ -6,7 +6,7 @@
 #     dev_infra:
 #       external: true
 #
-# Reach Redis at:        redis://dev_redis:6379/0
+# Reach Redis at:        redis://dev_redis:6379/0  (from the host: redis://localhost:16379/0)
 # Reach MailHog at:      smtp://dev_mailhog:1025  (UI: http://mailhog.localhost)
 # Reach MinIO at:        http://minio-api.localhost  (Console: http://minio.localhost)
 # Caddy admin API:       http://localhost:7019
@@ -47,7 +47,7 @@ services:
     image: redis:7-alpine
     container_name: dev_redis
     ports:
-      - "6379:6379"
+      - "16379:6379"   # host port 16379: 6379 fell in a Hyper-V exclusion range (6285-6384)
     volumes:
       - redis_data:/data
     healthcheck:
