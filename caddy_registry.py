@@ -44,10 +44,14 @@ The Caddy server name "dev" matches caddy.json; the upstream host
 from inside the Caddy Docker container.
 
 The admin API's host-mapped port varies by machine (see _ADMIN_PORTS below).
-register()/deregister() resolve it automatically — by reusing the
-caddy.localhost alias if one is already registered, or by probing
-_ADMIN_PORTS and registering that alias on first success. Callers don't need
-to know or pass the port; pass admin_url= explicitly only to override.
+register()/deregister() resolve it automatically by probing _ADMIN_PORTS on
+localhost. Callers don't need to know or pass the port; pass admin_url=
+explicitly only to override.
+
+The admin API is deliberately reachable ONLY on the host's loopback admin port
+(see docker-compose.yml / caddy.json). It used to also be proxied through the
+public :80 listener as http://caddy.localhost, which let anything able to reach
+port 80 reconfigure Caddy; that alias no longer exists.
 
 Usage:
     from caddy_registry import register, deregister
@@ -80,15 +84,17 @@ from __future__ import annotations
 import json
 import logging
 import urllib.error
+import urllib.parse
 import urllib.request
 
 logger = logging.getLogger(__name__)
 
 _CADDY_SERVER = "dev"
 _UPSTREAM_HOST = "host.docker.internal"
-_ADMIN_ALIAS_HOST = "caddy.localhost"
-_ADMIN_ALIAS_URL = f"http://{_ADMIN_ALIAS_HOST}"
-_ADMIN_ALIAS_ROUTE_ID = "app-caddy-admin"
+# ai: claude-sonnet-5 | 2026-09-26
+# Route id of the retired caddy.localhost -> admin API alias. Kept only so a Caddy
+# that is still running with it (routes are in-memory) gets it removed.
+_LEGACY_ADMIN_ALIAS_ROUTE_ID = "app-caddy-admin"
 
 # Host-mapped admin-API ports to try, in order. Caddy's admin API listens on
 # 2019 inside the container (caddy.json), but on Windows that port can fall
@@ -103,10 +109,31 @@ _ADMIN_PORTS: list[int] = [2019, 3019, 7019]
 _resolved_admin_url: str | None = None
 
 
+# ai: claude-sonnet-5 | 2026-09-26
+def _admin_request(
+    url: str,
+    *,
+    data: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    method: str | None = None,
+) -> urllib.request.Request:
+    """Build a request to the admin API that carries an Origin header.
+
+    caddy.json sets "enforce_origin": true, so the admin API rejects any request
+    whose Origin is not one of its own loopback addresses. A browser always sends
+    the Origin of the page making the request, so a malicious web page cannot
+    reconfigure Caddy; this client sets the matching Origin explicitly (plain
+    urllib sends none). Every admin call in this module must go through here.
+    """
+    parts = urllib.parse.urlsplit(url)
+    merged = {"Origin": f"{parts.scheme}://{parts.netloc}", **(headers or {})}
+    return urllib.request.Request(url, data=data, headers=merged, method=method)
+
+
 def _probe(url: str) -> bool:
     """True if something answers at url (even with a non-2xx status)."""
     try:
-        urllib.request.urlopen(f"{url}/config/", timeout=1)
+        urllib.request.urlopen(_admin_request(f"{url}/config/"), timeout=1)
     except urllib.error.HTTPError:
         return True
     except urllib.error.URLError:
@@ -117,67 +144,25 @@ def _probe(url: str) -> bool:
 def resolve_admin_url() -> str:
     """Find a reachable admin-API URL and cache it for this process.
 
-    Prefers the caddy.localhost alias (stable, no port number needed) if a
-    previous process already registered it. Otherwise probes the known admin
-    ports directly and, on success, registers the alias so future callers —
-    including other processes and non-Python clients — can skip the probe
-    entirely.
-
-    Public so callers building custom routes (see register_route()) can reuse
-    this discovery instead of duplicating it or guessing a port.
+    Probes the known loopback admin ports in order. Public so callers building
+    custom routes (see register_route()) can reuse this discovery instead of
+    duplicating it or guessing a port.
     """
     global _resolved_admin_url
     if _resolved_admin_url is not None:
-        return _resolved_admin_url
-
-    if _probe(_ADMIN_ALIAS_URL):
-        _resolved_admin_url = _ADMIN_ALIAS_URL
         return _resolved_admin_url
 
     for port in _ADMIN_PORTS:
         candidate = f"http://localhost:{port}"
         if _probe(candidate):
             _resolved_admin_url = candidate
-            _register_admin_alias(candidate)
+            _delete_id(_LEGACY_ADMIN_ALIAS_ROUTE_ID, admin_url=candidate)
             return candidate
 
     # Nothing responded; fall back to the first candidate so warning logs
     # below still show a sensible URL instead of None.
     _resolved_admin_url = f"http://localhost:{_ADMIN_PORTS[0]}"
     return _resolved_admin_url
-
-
-def _register_admin_alias(admin_url: str) -> None:
-    """Point caddy.localhost at the admin API itself.
-
-    The admin API always listens on container-internal port 2019 regardless
-    of which host port reaches it, so the upstream dial target is fixed —
-    only the admin_url used to *post* this route (found via probing) varies.
-    Once registered, callers can use http://caddy.localhost directly and
-    never need to know the host-mapped admin port at all.
-    """
-    _delete_id(_ADMIN_ALIAS_ROUTE_ID, admin_url=admin_url)
-    route = {
-        "@id": _ADMIN_ALIAS_ROUTE_ID,
-        "match": [{"host": [_ADMIN_ALIAS_HOST]}],
-        "handle": [
-            {
-                "handler": "reverse_proxy",
-                "upstreams": [{"dial": "localhost:2019"}],
-            }
-        ],
-    }
-    req = urllib.request.Request(
-        f"{admin_url}/config/apps/http/servers/{_CADDY_SERVER}/routes",
-        data=json.dumps(route).encode(),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        urllib.request.urlopen(req, timeout=3)
-        logger.info("Caddy: registered %s → admin API", _ADMIN_ALIAS_URL)
-    except urllib.error.URLError as exc:
-        logger.warning("Caddy: could not register %s alias: %s", _ADMIN_ALIAS_HOST, exc)
 
 
 # ai: claude-sonnet-5 | 2026-07-31
@@ -209,7 +194,7 @@ def register(
             }
         ],
     }
-    req = urllib.request.Request(
+    req = _admin_request(
         f"{admin_url}/config/apps/http/servers/{server}/routes",
         data=json.dumps(route).encode(),
         headers={"Content-Type": "application/json"},
@@ -228,7 +213,7 @@ def deregister(name: str, *, admin_url: str | None = None) -> None:
     """Remove name.localhost route from Caddy. Safe to call if not registered."""
     admin_url = admin_url or resolve_admin_url()
     route_id = f"app-{name}"
-    req = urllib.request.Request(f"{admin_url}/id/{route_id}", method="DELETE")
+    req = _admin_request(f"{admin_url}/id/{route_id}", method="DELETE")
     try:
         urllib.request.urlopen(req, timeout=3)
         logger.info("Caddy: deregistered http://%s.localhost", name)
@@ -252,7 +237,7 @@ def route_registered(route_id: str, *, admin_url: str | None = None) -> bool:
     """
     admin_url = admin_url or resolve_admin_url()
     try:
-        urllib.request.urlopen(f"{admin_url}/id/{route_id}", timeout=3)
+        urllib.request.urlopen(_admin_request(f"{admin_url}/id/{route_id}"), timeout=3)
         return True
     except (urllib.error.HTTPError, urllib.error.URLError):
         return False
@@ -269,7 +254,7 @@ def register_route(route: dict, *, admin_url: str | None = None, server: str = _
     admin_url = admin_url or resolve_admin_url()
     route_id = route["@id"]
     _delete_id(route_id, admin_url=admin_url)
-    req = urllib.request.Request(
+    req = _admin_request(
         f"{admin_url}/config/apps/http/servers/{server}/routes",
         data=json.dumps(route).encode(),
         headers={"Content-Type": "application/json"},
@@ -291,7 +276,7 @@ def delete_route(route_id: str, *, admin_url: str | None = None) -> None:
 
 
 def _delete_id(route_id: str, *, admin_url: str) -> None:
-    req = urllib.request.Request(f"{admin_url}/id/{route_id}", method="DELETE")
+    req = _admin_request(f"{admin_url}/id/{route_id}", method="DELETE")
     try:
         urllib.request.urlopen(req, timeout=3)
     except urllib.error.HTTPError as exc:

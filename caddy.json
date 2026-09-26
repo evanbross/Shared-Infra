@@ -1,7 +1,8 @@
 {
   "admin": {
     "listen": "0.0.0.0:2019",
-    "origins": [""]
+    "origins": ["localhost:7019", "127.0.0.1:7019"],
+    "enforce_origin": true
   },
   "apps": {
     "http": {

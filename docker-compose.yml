@@ -1,22 +1,35 @@
 # Shared local dev infrastructure — start this before any project that needs Redis or MailHog.
 #   cd ../infra && docker-compose up -d
 #
+# Every published port is bound to 127.0.0.1 (the "127.0.0.1:" prefix below), so
+# nothing here is reachable from other machines on the LAN or from a Tailscale
+# peer. Docker Desktop publishes to all interfaces by default; the prefix is what
+# prevents that. Do not remove it. Containers on the dev_infra network still reach
+# each other by name (e.g. dev_redis:6379).
+#
 # Any project that wants to join this network adds to its own docker-compose.yml:
 #   networks:
 #     dev_infra:
 #       external: true
 #
 # Reach Redis at:        redis://dev_redis:6379/0  (from the host: redis://localhost:16379/0)
+#   Optional password: set REDIS_PASSWORD in ../infra/.env and every client must use
+#   redis://:<password>@host:port/0. Unset (the default) leaves Redis open on the
+#   loopback / dev_infra network only, so projects that connect without a password
+#   keep working.
 # Reach MailHog at:      smtp://dev_mailhog:1025  (UI: http://mailhog.localhost)
 # Reach MinIO at:        http://minio-api.localhost  (Console: http://minio.localhost)
-# Caddy admin API:       http://localhost:7019
+#   MinIO's root credentials come from ../infra/.env (see .env.example); they are
+#   never committed.
+# Caddy admin API:       http://localhost:7019   (loopback only; see caddy.json)
 #   (not 2019/2101/3019 — those fall in Windows' Hyper-V dynamic port
 #   exclusion ranges and Docker can't bind them. These ranges shift over time
 #   (e.g. after a reboot or WSL restart), so if the caddy container fails to
 #   start with a "not available"/"forbidden by its access permissions" error,
 #   re-check with `netsh int ipv4 show excludedportrange protocol=tcp` and
 #   pick a new host port that falls outside every listed range, then update
-#   both the port mapping below and _ADMIN_PORTS in caddy_registry.py.)
+#   the port mapping below, _ADMIN_PORTS in caddy_registry.py, and the admin
+#   "origins" in caddy.json.)
 #
 # Apps on the host register themselves at startup via the Caddy admin API (caddy_registry.py).
 # Routes are in-memory only — apps re-register on their next restart if Caddy is restarted.
@@ -26,9 +39,9 @@ services:
     image: caddy:2-alpine
     container_name: dev_caddy
     ports:
-      - "80:80"
+      - "127.0.0.1:80:80"
       # ai: claude-sonnet-5 | 2026-07-29
-      - "7019:2019"   # admin API — used by apps to register/deregister routes
+      - "127.0.0.1:7019:2019"   # admin API — used by apps to register/deregister routes
     volumes:
       - ./caddy.json:/etc/caddy/config.json:ro
       - caddy_data:/data
@@ -47,11 +60,21 @@ services:
     image: redis:7-alpine
     container_name: dev_redis
     ports:
-      - "16379:6379"   # host port 16379: 6379 fell in a Hyper-V exclusion range (6285-6384)
+      - "127.0.0.1:16379:6379"   # host port 16379: 6379 fell in a Hyper-V exclusion range (6285-6384)
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    # $$ is compose's escape: the container's shell (not compose) expands these, so
+    # the password never appears in `docker inspect` output as part of the command.
+    command:
+      - sh
+      - -c
+      - 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --requirepass "$$REDIS_PASSWORD"; else exec redis-server; fi'
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test:
+        - CMD-SHELL
+        - 'if [ -n "$$REDIS_PASSWORD" ]; then redis-cli -a "$$REDIS_PASSWORD" --no-auth-warning ping; else redis-cli ping; fi | grep -q PONG'
       interval: 10s
       timeout: 5s
       retries: 5
@@ -62,11 +85,11 @@ services:
     image: mailhog/mailhog:latest
     container_name: dev_mailhog
     ports:
-      - "1025:1025"   # SMTP
+      - "127.0.0.1:1025:1025"   # SMTP
       # ai: claude-sonnet-5 | 2026-08-13
-      - "8890:8025"   # Web UI → http://localhost:8890 (was 8380, which itself fell
-                       # inside a Windows Hyper-V dynamic port exclusion range — see
-                       # the Caddy admin-port note above for how to re-check/re-pick)
+      - "127.0.0.1:8890:8025"   # Web UI → http://localhost:8890 (was 8380, which itself fell
+                                 # inside a Windows Hyper-V dynamic port exclusion range — see
+                                 # the Caddy admin-port note above for how to re-check/re-pick)
     networks:
       - dev_infra
 
@@ -74,14 +97,16 @@ services:
     image: minio/minio:latest
     container_name: dev_minio
     ports:
-      - "9000:9000"   # S3 API
+      - "127.0.0.1:9000:9000"   # S3 API
       # ai: claude-sonnet-5 | 2026-08-06
-      - "9210:9001"   # Console UI → http://localhost:9210 (was 9002, which fell
-                       # inside a Windows Hyper-V dynamic port exclusion range — see
-                       # the Caddy admin-port note above for how to re-check/re-pick)
+      - "127.0.0.1:9210:9001"   # Console UI → http://localhost:9210 (was 9002, which fell
+                                 # inside a Windows Hyper-V dynamic port exclusion range — see
+                                 # the Caddy admin-port note above for how to re-check/re-pick)
     environment:
-      MINIO_ROOT_USER: admin
-      MINIO_ROOT_PASSWORD: password
+      # ai: claude-sonnet-5 | 2026-09-26 -- were the committed literals admin / password.
+      # Required: compose refuses to start MinIO until ../infra/.env defines them.
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in ../infra/.env (see .env.example)}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in ../infra/.env (see .env.example)}
     command: server /data --console-address ":9001"
     volumes:
       - ./data/minio:/data
