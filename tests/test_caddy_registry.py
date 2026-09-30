@@ -97,3 +97,48 @@ def test_discovery_probes_the_loopback_port_with_an_origin_and_drops_the_retired
 def test_the_public_listener_alias_for_the_admin_api_is_gone() -> None:
     assert not hasattr(caddy_registry, "_register_admin_alias")
     assert not hasattr(caddy_registry, "_ADMIN_ALIAS_URL")
+
+
+# ai: claude-sonnet-5 | 2026-09-29
+class _WrongService(BaseHTTPRequestHandler):
+    """An unrelated local service that happens to be listening on a
+    candidate admin port -- answers every request, but with a 404 HTML page,
+    not Caddy's JSON. Before the 2026-09-29 fix, _probe() treated any
+    HTTPError (including this 404) as proof Caddy was found here."""
+
+    def _answer_404(self) -> None:
+        body = b"<html><body>Not Found</body></html>"
+        self.send_response(404)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = do_DELETE = _answer_404
+
+    def log_message(self, *_args: object) -> None:
+        pass
+
+
+def test_discovery_skips_a_wrong_service_on_an_earlier_candidate_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wrong_server = HTTPServer(("127.0.0.1", 0), _WrongService)
+    threading.Thread(target=wrong_server.serve_forever, daemon=True).start()
+    _Recorder.seen = []
+    real_server = HTTPServer(("127.0.0.1", 0), _Recorder)
+    threading.Thread(target=real_server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(
+            caddy_registry,
+            "_ADMIN_PORTS",
+            [wrong_server.server_address[1], real_server.server_address[1]],
+        )
+        monkeypatch.setattr(caddy_registry, "_resolved_admin_url", None)
+
+        resolved = caddy_registry.resolve_admin_url()
+
+        assert resolved == f"http://localhost:{real_server.server_address[1]}"
+    finally:
+        wrong_server.shutdown()
+        real_server.shutdown()

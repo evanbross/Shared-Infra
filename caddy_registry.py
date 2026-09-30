@@ -130,15 +130,30 @@ def _admin_request(
     return urllib.request.Request(url, data=data, headers=merged, method=method)
 
 
+# ai: claude-sonnet-5 | 2026-09-29
 def _probe(url: str) -> bool:
-    """True if something answers at url (even with a non-2xx status)."""
+    """True only if url's /config/ genuinely looks like Caddy's admin API.
+
+    A plain "did anything answer" check (even a non-2xx status) used to count
+    as a match -- an unrelated local service that happens to be listening on
+    one of the historical candidate ports (2019, 3019) would then get cached
+    as the Caddy admin URL, and the real admin API on the current port would
+    never be tried. Caddy's admin API always has a config loaded (this
+    project starts it with --config caddy.json), so a genuine match is a 200
+    response whose body is a JSON object -- not just any status, and not the
+    HTML/plain-text error page a generic web server would return."""
     try:
-        urllib.request.urlopen(_admin_request(f"{url}/config/"), timeout=1)
-    except urllib.error.HTTPError:
-        return True
-    except urllib.error.URLError:
+        with urllib.request.urlopen(_admin_request(f"{url}/config/"), timeout=1) as response:
+            if response.status != 200:
+                return False
+            body = response.read()
+    except (urllib.error.HTTPError, urllib.error.URLError):
         return False
-    return True
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(parsed, dict)
 
 
 def resolve_admin_url() -> str:
