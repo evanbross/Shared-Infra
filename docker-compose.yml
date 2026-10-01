@@ -94,7 +94,13 @@ services:
       - dev_infra
 
   minio:
-    image: minio/minio:latest
+    # ai: claude-sonnet-5 | 2026-09-30
+    # minio/minio was deleted from Docker Hub 2026-09-11 (MinIO's move to a
+    # commercial-only AIStor distribution); quay.io/minio/minio also started
+    # requiring auth on 2026-09-24. bitnamilegacy/minio is a still-public
+    # mirror of the same upstream binary, same MINIO_ROOT_USER/PASSWORD env
+    # vars and /data volume path as the original image.
+    image: bitnamilegacy/minio:latest
     container_name: dev_minio
     ports:
       - "127.0.0.1:9000:9000"   # S3 API
