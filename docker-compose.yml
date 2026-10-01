@@ -17,7 +17,8 @@
 #   redis://:<password>@host:port/0. Unset (the default) leaves Redis open on the
 #   loopback / dev_infra network only, so projects that connect without a password
 #   keep working.
-# Reach MailHog at:      smtp://dev_mailhog:1025  (UI: http://mailhog.localhost)
+# Reach MailHog at:      smtp://dev_mailhog:1025  (from the host: smtp://localhost:11025)
+#   UI: http://mailhog.localhost
 # Reach MinIO at:        http://minio-api.localhost  (Console: http://minio.localhost)
 #   MinIO's root credentials come from ../infra/.env (see .env.example); they are
 #   never committed.
@@ -85,7 +86,13 @@ services:
     image: mailhog/mailhog:latest
     container_name: dev_mailhog
     ports:
-      - "127.0.0.1:1025:1025"   # SMTP
+      # ai: claude-sonnet-5 | 2026-09-30
+      # host port 11025, not 1025: some other local process (observed as
+      # PID holding 127.0.0.1:1025, process name "aakore", likely a security
+      # product's mail-scanning proxy) already owns 1025 on this machine.
+      # The container's own internal port (dev_mailhog:1025, for traffic from
+      # other containers on dev_infra) is unaffected.
+      - "127.0.0.1:11025:1025"   # SMTP
       # ai: claude-sonnet-5 | 2026-08-13
       - "127.0.0.1:8890:8025"   # Web UI → http://localhost:8890 (was 8380, which itself fell
                                  # inside a Windows Hyper-V dynamic port exclusion range — see
