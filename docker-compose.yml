@@ -37,7 +37,14 @@
 
 services:
   caddy:
-    image: caddy:2-alpine
+    # ai: claude-sonnet-5 | 2026-10-05 -- pinned to the digest this tag
+    # currently resolves to (docker image inspect), per the 2026-10-05 full
+    # review's "mutable latest-style tags" finding: a plain tag can point at
+    # a different binary on a fresh pull with no repo change to flag it.
+    # Update deliberately: re-pull caddy:2-alpine, re-run `docker image
+    # inspect --format '{{.RepoDigests}}' caddy:2-alpine`, and smoke-test
+    # before swapping the digest below.
+    image: caddy:2-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b
     container_name: dev_caddy
     ports:
       - "127.0.0.1:80:80"
@@ -58,7 +65,8 @@ services:
       - minio
 
   redis:
-    image: redis:7-alpine
+    # ai: claude-sonnet-5 | 2026-10-05 -- pinned digest, see caddy's comment above.
+    image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
     container_name: dev_redis
     ports:
       - "127.0.0.1:16379:6379"   # host port 16379: 6379 fell in a Hyper-V exclusion range (6285-6384)
@@ -83,7 +91,13 @@ services:
       - dev_infra
 
   mailhog:
-    image: mailhog/mailhog:latest
+    # ai: claude-sonnet-5 | 2026-10-05
+    # Pinned to the digest `latest` currently resolves to -- `latest` on an
+    # otherwise-unmaintained image is the least reproducible tag possible: a
+    # fresh pull could silently receive a different binary with no repo
+    # change to flag it. See caddy's comment above for how to deliberately
+    # move this pin.
+    image: mailhog/mailhog:latest@sha256:8d76a3d4ffa32a3661311944007a415332c4bb855657f4f6c57996405c009bea
     container_name: dev_mailhog
     ports:
       # ai: claude-sonnet-5 | 2026-09-30
@@ -107,7 +121,14 @@ services:
     # requiring auth on 2026-09-24. bitnamilegacy/minio is a still-public
     # mirror of the same upstream binary, same MINIO_ROOT_USER/PASSWORD env
     # vars and /data volume path as the original image.
-    image: bitnamilegacy/minio:latest
+    # ai: claude-sonnet-5 | 2026-10-05
+    # Pinned to the digest `latest` currently resolves to -- doubly important
+    # here since the comment above already flags this as a temporary mirror
+    # of a now-commercial-only image: an unpinned `latest` on a legacy mirror
+    # repo could be republished or removed outright with no warning. See
+    # caddy's comment above for how to deliberately move this pin; treat any
+    # move here as needing the same scrutiny as picking a brand new image.
+    image: bitnamilegacy/minio:latest@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c
     container_name: dev_minio
     ports:
       - "127.0.0.1:9000:9000"   # S3 API
