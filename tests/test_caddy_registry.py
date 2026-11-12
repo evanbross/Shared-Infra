@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import sys
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -82,7 +83,7 @@ def test_discovery_probes_the_loopback_port_with_an_origin_and_drops_the_retired
 
     resolved = caddy_registry.resolve_admin_url()
 
-    assert resolved.startswith("http://localhost:")
+    assert resolved.startswith("http://127.0.0.1:")
     assert all(origin == resolved for _, _, origin in seen)
     assert ("DELETE", "/id/app-caddy-admin", resolved) in seen
 
@@ -131,7 +132,99 @@ def test_discovery_skips_a_wrong_service_on_an_earlier_candidate_port(
 
         resolved = caddy_registry.resolve_admin_url()
 
-        assert resolved == f"http://localhost:{real_server.server_address[1]}"
+        assert resolved == f"http://127.0.0.1:{real_server.server_address[1]}"
     finally:
         wrong_server.shutdown()
         real_server.shutdown()
+
+
+# ai: claude-opus-5-5 | 2026-11-12
+def test_unreachable_admin_api_fallback_is_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Caddy that was down at app startup must still be found later."""
+    monkeypatch.setattr(caddy_registry, "_ADMIN_PORTS", [1])
+    monkeypatch.setattr(caddy_registry, "_resolved_admin_url", None)
+
+    assert caddy_registry.resolve_admin_url() == "http://127.0.0.1:1"
+    assert caddy_registry._resolved_admin_url is None
+
+
+# ai: claude-opus-5-5 | 2026-11-12
+def _wait_until(condition: Callable[[], bool], timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return condition()
+
+
+# ai: claude-opus-5-5 | 2026-11-12
+def test_reconciler_reregisters_only_when_a_route_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    present = {"app-a": True, "app-b": True}
+    monkeypatch.setattr(caddy_registry, "route_registered", lambda route_id: present[route_id])
+    calls: list[int] = []
+
+    def register() -> None:
+        calls.append(1)
+        present["app-b"] = True
+
+    reconciler = caddy_registry.RouteReconciler(["app-a", "app-b"], register, interval=0.01)
+    reconciler.start()
+    try:
+        time.sleep(0.1)
+        assert calls == []
+
+        present["app-b"] = False
+        assert _wait_until(lambda: len(calls) == 1)
+        time.sleep(0.1)
+        assert len(calls) == 1
+    finally:
+        reconciler.stop()
+
+
+# ai: claude-opus-5-5 | 2026-11-12
+def test_reconciler_never_registers_after_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(caddy_registry, "route_registered", lambda _route_id: False)
+    calls: list[int] = []
+    reconciler = caddy_registry.RouteReconciler(["app-a"], lambda: calls.append(1), interval=0.01)
+    reconciler.start()
+    assert _wait_until(lambda: len(calls) > 0)
+
+    reconciler.stop()
+    stopped_at = len(calls)
+    time.sleep(0.1)
+
+    assert len(calls) == stopped_at
+
+
+# ai: claude-opus-5-5 | 2026-11-12
+def test_route_registered_treats_a_read_timeout_as_not_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """urlopen raises a bare TimeoutError (not URLError) when the response read
+    times out; it must not escape into the reconciler thread."""
+
+    def _timeout(*_args: object, **_kwargs: object) -> None:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(caddy_registry.urllib.request, "urlopen", _timeout)
+
+    assert caddy_registry.route_registered("app-x", admin_url="http://127.0.0.1:1") is False
+    assert caddy_registry.register("x", 1, admin_url="http://127.0.0.1:1") is False
+    caddy_registry.deregister("x", admin_url="http://127.0.0.1:1")
+
+
+# ai: claude-opus-5-5 | 2026-11-12
+def test_reconciler_survives_an_error_in_one_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(caddy_registry, "route_registered", lambda _route_id: False)
+    calls: list[int] = []
+
+    def register() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+
+    reconciler = caddy_registry.RouteReconciler(["app-a"], register, interval=0.01)
+    reconciler.start()
+    try:
+        assert _wait_until(lambda: len(calls) >= 2)
+    finally:
+        reconciler.stop()

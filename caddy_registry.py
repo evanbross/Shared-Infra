@@ -38,7 +38,7 @@ from inside the Caddy Docker container.
 
 The admin API's host-mapped port varies by machine (see _ADMIN_PORTS below).
 register()/deregister() resolve it automatically by probing _ADMIN_PORTS on
-localhost. Callers don't need to know or pass the port; pass admin_url=
+127.0.0.1. Callers don't need to know or pass the port; pass admin_url=
 explicitly only to override.
 
 The admin API is deliberately reachable ONLY on the host's loopback admin port
@@ -70,15 +70,20 @@ as register()/deregister():
     register_route(route)
     ...
     delete_route("app-myapp-api")
+
+Caddy forgets every route when its container restarts. To have routes put back
+automatically, run a RouteReconciler alongside them (see its docstring).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +145,7 @@ def _probe(url: str) -> bool:
             if response.status != 200:
                 return False
             body = response.read()
-    except (urllib.error.HTTPError, urllib.error.URLError):
+    except OSError:  # ai: claude-opus-5-5 | 2026-11-12 -- URLError, plus bare read timeouts
         return False
     try:
         parsed = json.loads(body)
@@ -160,17 +165,24 @@ def resolve_admin_url() -> str:
     if _resolved_admin_url is not None:
         return _resolved_admin_url
 
+    # ai: claude-opus-5-5 | 2026-11-12
+    # 127.0.0.1, not "localhost": docker-compose publishes the admin port on IPv4
+    # loopback only, and on Windows "localhost" tries ::1 first and waits ~1-2 s
+    # for that to be refused -- on every admin call. caddy.json's admin origins
+    # allow both spellings.
     for port in _ADMIN_PORTS:
-        candidate = f"http://localhost:{port}"
+        candidate = f"http://127.0.0.1:{port}"
         if _probe(candidate):
             _resolved_admin_url = candidate
             _delete_id(_LEGACY_ADMIN_ALIAS_ROUTE_ID, admin_url=candidate)
             return candidate
 
-    # Nothing responded; fall back to the first candidate so warning logs
-    # below still show a sensible URL instead of None.
-    _resolved_admin_url = f"http://localhost:{_ADMIN_PORTS[0]}"
-    return _resolved_admin_url
+    # ai: claude-opus-5-5 | 2026-11-12
+    # Nothing responded; return the first candidate so warning logs still show a
+    # sensible URL -- but don't cache it. Caching made a Caddy that was down at
+    # app startup unreachable for the rest of the process (every later call kept
+    # dialing the fallback port), which defeated RouteReconciler's recovery.
+    return f"http://127.0.0.1:{_ADMIN_PORTS[0]}"
 
 
 # ai: claude-sonnet-5 | 2026-07-31
@@ -212,7 +224,7 @@ def register(
         urllib.request.urlopen(req, timeout=3)
         logger.info("Caddy: registered http://%s.localhost → :%d", name, port)
         return True
-    except urllib.error.URLError as exc:
+    except OSError as exc:  # ai: claude-opus-5-5 | 2026-11-12
         logger.warning("Caddy: could not register %s (Caddy running?): %s", name, exc)
         return False
 
@@ -228,7 +240,7 @@ def deregister(name: str, *, admin_url: str | None = None) -> None:
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             logger.warning("Caddy: unexpected error removing %s: %s", route_id, exc)
-    except urllib.error.URLError as exc:
+    except OSError as exc:  # ai: claude-opus-5-5 | 2026-11-12
         logger.warning("Caddy: could not deregister %s: %s", name, exc)
 
 
@@ -247,7 +259,7 @@ def route_registered(route_id: str, *, admin_url: str | None = None) -> bool:
     try:
         urllib.request.urlopen(_admin_request(f"{admin_url}/id/{route_id}"), timeout=3)
         return True
-    except (urllib.error.HTTPError, urllib.error.URLError):
+    except OSError:  # ai: claude-opus-5-5 | 2026-11-12 -- URLError, plus bare read timeouts
         return False
 
 
@@ -272,7 +284,7 @@ def register_route(route: dict, *, admin_url: str | None = None, server: str = _
         urllib.request.urlopen(req, timeout=3)
         logger.info("Caddy: registered route %s", route_id)
         return True
-    except urllib.error.URLError as exc:
+    except OSError as exc:  # ai: claude-opus-5-5 | 2026-11-12
         logger.warning("Caddy: could not register route %s (Caddy running?): %s", route_id, exc)
         return False
 
@@ -290,5 +302,80 @@ def _delete_id(route_id: str, *, admin_url: str) -> None:
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             logger.warning("Caddy: unexpected error removing %s: %s", route_id, exc)
-    except urllib.error.URLError:
+    except OSError:  # ai: claude-opus-5-5 | 2026-11-12
         pass
+
+# ai: claude-opus-5-5 | 2026-11-12
+_RECONCILE_INTERVAL_SECONDS = 120.0
+
+
+# ai: claude-opus-5-5 | 2026-11-12
+class RouteReconciler:
+    """Background safety net: re-register routes that disappear from Caddy.
+
+    Caddy holds routes in memory only, so restarting the Caddy container on its
+    own (Docker Desktop restart, infra config reload) silently drops every app's
+    routes while the apps keep running, and *.localhost goes blank. Caddy has no
+    restart webhook to push that event, so this polls at a slow, minutes-scale
+    interval. It also recovers an app that started while Caddy was down.
+
+    register is called whenever any of route_ids is missing; it must re-create
+    all of them and be idempotent (register()/register_route() both are).
+
+    Usage:
+        reconciler = RouteReconciler(["app-myapp"], lambda: register("myapp", port))
+        reconciler.start()
+        ...
+        reconciler.stop()      # before deregistering, so it can't re-add the routes
+        deregister("myapp")
+    """
+
+    def __init__(
+        self,
+        route_ids: list[str],
+        register: Callable[[], object],
+        *,
+        interval: float = _RECONCILE_INTERVAL_SECONDS,
+    ) -> None:
+        self._route_ids = list(route_ids)
+        self._register = register
+        self._interval = interval
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            raise RuntimeError("RouteReconciler already started")
+        self._thread = threading.Thread(target=self._run, name="caddy-reconcile", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the loop and wait out any re-registration already in progress.
+
+        After this returns the reconciler will never register again, so the
+        caller can safely deregister its routes. Safe to call more than once,
+        or before start().
+        """
+        self._stop.set()
+        with self._lock:
+            pass
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                # Outermost boundary of a background thread: an unexpected error
+                # here would otherwise end the loop silently for the life of the app.
+                try:
+                    self._reconcile_once()
+                except Exception:
+                    logger.exception("Caddy: route reconciliation failed; retrying next interval")
+
+    def _reconcile_once(self) -> None:
+        missing = [r for r in self._route_ids if not route_registered(r)]
+        if not missing:
+            return
+        logger.warning("Caddy: routes %s are missing -- re-registering", ", ".join(missing))
+        self._register()
