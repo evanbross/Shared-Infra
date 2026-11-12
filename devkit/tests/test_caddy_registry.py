@@ -13,21 +13,16 @@ admin server to prove every call caddy_registry makes sends one."""
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-import caddy_registry  # noqa: E402
+from zt_devkit import caddy_registry
 
 # ai: claude-sonnet-5 | 2026-09-26
-
 
 class _Recorder(BaseHTTPRequestHandler):
     seen: list[tuple[str, str, str | None]] = []
@@ -47,7 +42,6 @@ class _Recorder(BaseHTTPRequestHandler):
     def log_message(self, *_args: object) -> None:
         pass
 
-
 @pytest.fixture
 def admin_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, list[tuple[str, str, str | None]]]]:
     _Recorder.seen = []
@@ -58,7 +52,6 @@ def admin_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, list[tu
     monkeypatch.setattr(caddy_registry, "_resolved_admin_url", None)
     yield f"http://127.0.0.1:{port}", _Recorder.seen
     server.shutdown()
-
 
 def test_every_admin_call_sends_an_origin_matching_the_admin_url(
     admin_server: tuple[str, list[tuple[str, str, str | None]]],
@@ -75,7 +68,6 @@ def test_every_admin_call_sends_an_origin_matching_the_admin_url(
     assert seen, "no requests reached the stub admin server"
     assert {origin for _, _, origin in seen} == {url}
 
-
 def test_discovery_probes_the_loopback_port_with_an_origin_and_drops_the_retired_alias(
     admin_server: tuple[str, list[tuple[str, str, str | None]]],
 ) -> None:
@@ -87,11 +79,9 @@ def test_discovery_probes_the_loopback_port_with_an_origin_and_drops_the_retired
     assert all(origin == resolved for _, _, origin in seen)
     assert ("DELETE", "/id/app-caddy-admin", resolved) in seen
 
-
 def test_the_public_listener_alias_for_the_admin_api_is_gone() -> None:
     assert not hasattr(caddy_registry, "_register_admin_alias")
     assert not hasattr(caddy_registry, "_ADMIN_ALIAS_URL")
-
 
 # ai: claude-sonnet-5 | 2026-09-29
 class _WrongService(BaseHTTPRequestHandler):
@@ -112,7 +102,6 @@ class _WrongService(BaseHTTPRequestHandler):
 
     def log_message(self, *_args: object) -> None:
         pass
-
 
 def test_discovery_skips_a_wrong_service_on_an_earlier_candidate_port(
     monkeypatch: pytest.MonkeyPatch,
@@ -137,7 +126,6 @@ def test_discovery_skips_a_wrong_service_on_an_earlier_candidate_port(
         wrong_server.shutdown()
         real_server.shutdown()
 
-
 # ai: claude-opus-5-5 | 2026-11-12
 def test_unreachable_admin_api_fallback_is_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     """A Caddy that was down at app startup must still be found later."""
@@ -147,7 +135,6 @@ def test_unreachable_admin_api_fallback_is_not_cached(monkeypatch: pytest.Monkey
     assert caddy_registry.resolve_admin_url() == "http://127.0.0.1:1"
     assert caddy_registry._resolved_admin_url is None
 
-
 # ai: claude-opus-5-5 | 2026-11-12
 def _wait_until(condition: Callable[[], bool], timeout: float = 2.0) -> bool:
     deadline = time.monotonic() + timeout
@@ -156,7 +143,6 @@ def _wait_until(condition: Callable[[], bool], timeout: float = 2.0) -> bool:
             return True
         time.sleep(0.01)
     return condition()
-
 
 # ai: claude-opus-5-5 | 2026-11-12
 def test_reconciler_reregisters_only_when_a_route_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -181,7 +167,6 @@ def test_reconciler_reregisters_only_when_a_route_is_missing(monkeypatch: pytest
     finally:
         reconciler.stop()
 
-
 # ai: claude-opus-5-5 | 2026-11-12
 def test_reconciler_never_registers_after_stop(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(caddy_registry, "route_registered", lambda _route_id: False)
@@ -196,7 +181,6 @@ def test_reconciler_never_registers_after_stop(monkeypatch: pytest.MonkeyPatch) 
 
     assert len(calls) == stopped_at
 
-
 # ai: claude-opus-5-5 | 2026-11-12
 def test_route_registered_treats_a_read_timeout_as_not_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     """urlopen raises a bare TimeoutError (not URLError) when the response read
@@ -210,7 +194,6 @@ def test_route_registered_treats_a_read_timeout_as_not_registered(monkeypatch: p
     assert caddy_registry.route_registered("app-x", admin_url="http://127.0.0.1:1") is False
     assert caddy_registry.register("x", 1, admin_url="http://127.0.0.1:1") is False
     caddy_registry.deregister("x", admin_url="http://127.0.0.1:1")
-
 
 # ai: claude-opus-5-5 | 2026-11-12
 def test_reconciler_survives_an_error_in_one_pass(monkeypatch: pytest.MonkeyPatch) -> None:
