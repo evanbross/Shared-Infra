@@ -47,7 +47,7 @@ public :80 listener as http://caddy.localhost, which let anything able to reach
 port 80 reconfigure Caddy; that alias no longer exists.
 
 Usage:
-    from zt_devkit.caddy_registry import register, deregister
+    from zt_common.caddy_registry import register, deregister
 
     if register("recipe-app", port=8000):   # → http://recipe-app.localhost
         ...
@@ -60,7 +60,7 @@ separate frontend/backend dev servers), build the route JSON yourself and use
 register_route()/delete_route() instead — they share the same admin-URL discovery
 as register()/deregister():
 
-    from zt_devkit.caddy_registry import register_route, delete_route, resolve_admin_url
+    from zt_common.caddy_registry import register_route, delete_route, resolve_admin_url
 
     route = {
         "@id": "app-myapp-api",

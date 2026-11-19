@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from zt_devkit import devrun
+from zt_common import devrun
 
 # ai: claude-opus-5-5 | 2026-11-12
 
