@@ -29,10 +29,10 @@
 #   start with a "not available"/"forbidden by its access permissions" error,
 #   re-check with `netsh int ipv4 show excludedportrange protocol=tcp` and
 #   pick a new host port that falls outside every listed range, then update
-#   the port mapping below, _ADMIN_PORTS in devkit/src/zt_devkit/caddy_registry.py, and the admin
+#   the port mapping below, _ADMIN_PORTS in zt-common/src/zt_common/caddy_registry.py, and the admin
 #   "origins" in caddy.json.)
 #
-# Apps on the host register themselves at startup via the Caddy admin API (zt_devkit.caddy_registry, in devkit/).
+# Apps on the host register themselves at startup via the Caddy admin API (zt_common.caddy_registry, in zt-common/).
 # Routes are in-memory only — apps re-register on their next restart if Caddy is restarted.
 
 services:

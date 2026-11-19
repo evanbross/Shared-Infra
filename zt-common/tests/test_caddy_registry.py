@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from zt_devkit import caddy_registry
+from zt_common import caddy_registry
 
 # ai: claude-sonnet-5 | 2026-09-26
 

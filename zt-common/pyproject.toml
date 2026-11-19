@@ -1,7 +1,7 @@
 [project]
-name = "zt-devkit"
+name = "zt-common"
 version = "0.1.0"
-description = "Shared local-dev helpers for ZombieTech apps: dev-Caddy route registration and dev-runner utilities."
+description = "Shared code for ZombieTech apps: Caddy route registration, dev-runner utilities and SMTP email sending."
 requires-python = ">=3.12"
 license = "LicenseRef-PolyForm-Strict-1.0.0"  # not on the SPDX list uv_build validates against
 dependencies = []
