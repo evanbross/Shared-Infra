@@ -33,6 +33,7 @@ from __future__ import annotations
 import logging
 import smtplib
 import socket
+import ssl
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 
@@ -81,7 +82,13 @@ def send_email(config: SmtpConfig, *, to: str, subject: str, body_text: str) -> 
     try:
         with smtplib.SMTP(config.host, config.port, timeout=config.timeout_seconds) as smtp:
             if config.use_tls:
-                smtp.starttls()
+                # ai: claude-sonnet-5 | 2026-11-28 -- smtplib.starttls() with no
+                # context defaults to ssl._create_stdlib_context(), which has
+                # CERT_NONE and check_hostname=False: it encrypts the connection
+                # without checking who's on the other end. A verifying context
+                # catches a relay impersonated on the network before relay
+                # credentials and message contents go out over it.
+                smtp.starttls(context=ssl.create_default_context())
             if config.user:
                 smtp.login(config.user, config.password)
             smtp.send_message(message)

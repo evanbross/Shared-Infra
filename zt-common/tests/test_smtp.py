@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import smtplib
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -40,6 +41,7 @@ class _FakeSmtp:
         self.host, self.port, self.timeout = host, port, timeout
         self.calls: list[str] = []
         self.sent: list[EmailMessage] = []
+        self.starttls_context: ssl.SSLContext | None = None
         _FakeSmtp.instances.append(self)
 
     def __enter__(self) -> Self:
@@ -48,8 +50,9 @@ class _FakeSmtp:
     def __exit__(self, *_exc: object) -> None:
         self.calls.append("quit")
 
-    def starttls(self) -> None:
+    def starttls(self, *, context: ssl.SSLContext | None = None) -> None:
         self.calls.append("starttls")
+        self.starttls_context = context
 
     def login(self, user: str, password: str) -> None:
         self.calls.append(f"login:{user}:{password}")
@@ -78,6 +81,12 @@ def test_sends_the_message_with_starttls_and_login(fake_smtp: type[_FakeSmtp]) -
     (conn,) = fake_smtp.instances
     assert (conn.host, conn.port, conn.timeout) == ("smtp.example.com", 587, smtp.DEFAULT_TIMEOUT_SECONDS)
     assert conn.calls == ["starttls", "login:relay-user:s3cret", "quit"]
+    # ai: claude-sonnet-5 | 2026-11-28 -- starttls() with no context silently
+    # skips certificate and hostname verification (CVE-class smtplib footgun);
+    # this is the regression test for passing a verifying context explicitly.
+    assert conn.starttls_context is not None
+    assert conn.starttls_context.verify_mode == ssl.CERT_REQUIRED
+    assert conn.starttls_context.check_hostname is True
     (message,) = conn.sent
     assert message["From"] == "noreply@app.local"
     assert message["To"] == "a@example.com"
