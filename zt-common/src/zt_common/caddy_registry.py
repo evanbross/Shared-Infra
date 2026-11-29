@@ -202,8 +202,6 @@ def register(
     """
     admin_url = admin_url or resolve_admin_url()
     route_id = f"app-{name}"
-    _delete_id(route_id, admin_url=admin_url)
-
     route = {
         "@id": route_id,
         "match": [{"host": [f"{name}.localhost"]}],
@@ -214,19 +212,10 @@ def register(
             }
         ],
     }
-    req = _admin_request(
-        f"{admin_url}/config/apps/http/servers/{server}/routes",
-        data=json.dumps(route).encode(),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        urllib.request.urlopen(req, timeout=3)
+    registered = _upsert_route(route_id, route, admin_url=admin_url, server=server)
+    if registered:
         logger.info("Caddy: registered http://%s.localhost → :%d", name, port)
-        return True
-    except OSError as exc:  # ai: claude-opus-5-5 | 2026-11-12
-        logger.warning("Caddy: could not register %s (Caddy running?): %s", name, exc)
-        return False
+    return registered
 
 
 def deregister(name: str, *, admin_url: str | None = None) -> None:
@@ -244,22 +233,78 @@ def deregister(name: str, *, admin_url: str | None = None) -> None:
         logger.warning("Caddy: could not deregister %s: %s", name, exc)
 
 
-# ai: claude-sonnet-5 | 2026-09-09
-def route_registered(route_id: str, *, admin_url: str | None = None) -> bool:
-    """True if a route with this @id currently exists in Caddy's config.
-
-    Used by callers that poll for a previously-registered route silently
-    disappearing (e.g. after an independent Caddy container restart), so they
-    know when to re-register. An unreachable admin API or any non-2xx
-    response (including 404) counts as "not registered" — callers fall back
-    to calling register() again, which is idempotent and will itself log a
-    warning if Caddy is genuinely down.
-    """
-    admin_url = admin_url or resolve_admin_url()
+# ai: claude-sonnet-5 | 2026-11-29
+def _route_exists(route_id: str, *, admin_url: str) -> bool | None:
+    """True if route_id exists in Caddy's config, False on a confirmed 404, or
+    None when the admin API couldn't be reached to tell (a timeout, a refused
+    connection). Collapsing the last two outcomes together, as route_registered()
+    and register() used to, reads a transient probe failure as "this route is
+    gone" even though nothing actually confirmed that."""
     try:
         urllib.request.urlopen(_admin_request(f"{admin_url}/id/{route_id}"), timeout=3)
         return True
-    except OSError:  # ai: claude-opus-5-5 | 2026-11-12 -- URLError, plus bare read timeouts
+    except urllib.error.HTTPError as exc:
+        return False if exc.code == 404 else None
+    except OSError:  # URLError, plus bare read timeouts
+        return None
+
+
+# ai: claude-sonnet-5 | 2026-09-09
+def route_registered(route_id: str, *, admin_url: str | None = None) -> bool:
+    """True unless a route with this @id is confirmed absent (a 404) from
+    Caddy's config.
+
+    Used by callers that poll for a previously-registered route silently
+    disappearing (e.g. after an independent Caddy container restart), so they
+    know when to re-register. Only a confirmed 404 counts as "not registered";
+    an unreachable admin API (a timeout, a refused connection) is reported as
+    still registered, since nothing has confirmed the route is actually gone.
+    A genuinely dropped route is still found and re-registered, just only once
+    Caddy is reachable enough to answer 404 for it.
+    """
+    admin_url = admin_url or resolve_admin_url()
+    return _route_exists(route_id, admin_url=admin_url) is not False
+
+
+# ai: claude-sonnet-5 | 2026-11-29
+def _upsert_route(route_id: str, route: dict, *, admin_url: str, server: str) -> bool:
+    """Create route_id if it doesn't exist, or replace it with a single PUT if
+    it does.
+
+    Previously every caller unconditionally deleted the existing route and
+    then POSTed the new one as two separate requests. If the existence check
+    that decided a route needed re-registering was itself based on a transient
+    probe failure (route_registered() before this fix), the route was often
+    still there and still healthy -- the delete could still succeed, and a
+    second, equally transient failure on the following POST then left it
+    offline with nothing installed in its place until the next reconcile.
+    Replacing in one request removes that gap: an update is a single atomic
+    call, not a delete that depends on a second call completing afterward.
+    """
+    exists = _route_exists(route_id, admin_url=admin_url)
+    if exists is None:
+        logger.warning("Caddy: could not reach admin API to register %s", route_id)
+        return False
+    req = (
+        _admin_request(
+            f"{admin_url}/id/{route_id}",
+            data=json.dumps(route).encode(),
+            headers={"Content-Type": "application/json"},
+            method="PUT",
+        )
+        if exists
+        else _admin_request(
+            f"{admin_url}/config/apps/http/servers/{server}/routes",
+            data=json.dumps(route).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+    )
+    try:
+        urllib.request.urlopen(req, timeout=3)
+        return True
+    except OSError as exc:
+        logger.warning("Caddy: could not register route %s (Caddy running?): %s", route_id, exc)
         return False
 
 
@@ -273,20 +318,10 @@ def register_route(route: dict, *, admin_url: str | None = None, server: str = _
     """
     admin_url = admin_url or resolve_admin_url()
     route_id = route["@id"]
-    _delete_id(route_id, admin_url=admin_url)
-    req = _admin_request(
-        f"{admin_url}/config/apps/http/servers/{server}/routes",
-        data=json.dumps(route).encode(),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        urllib.request.urlopen(req, timeout=3)
+    registered = _upsert_route(route_id, route, admin_url=admin_url, server=server)
+    if registered:
         logger.info("Caddy: registered route %s", route_id)
-        return True
-    except OSError as exc:  # ai: claude-opus-5-5 | 2026-11-12
-        logger.warning("Caddy: could not register route %s (Caddy running?): %s", route_id, exc)
-        return False
+    return registered
 
 
 def delete_route(route_id: str, *, admin_url: str | None = None) -> None:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
+import urllib.error
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -37,7 +38,7 @@ class _Recorder(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"{}")
 
-    do_GET = do_POST = do_DELETE = _record
+    do_GET = do_POST = do_DELETE = do_PUT = _record
 
     def log_message(self, *_args: object) -> None:
         pass
@@ -181,19 +182,76 @@ def test_reconciler_never_registers_after_stop(monkeypatch: pytest.MonkeyPatch) 
 
     assert len(calls) == stopped_at
 
-# ai: claude-opus-5-5 | 2026-11-12
-def test_route_registered_treats_a_read_timeout_as_not_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+# ai: claude-sonnet-5 | 2026-11-29
+def test_route_registered_treats_a_read_timeout_as_still_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     """urlopen raises a bare TimeoutError (not URLError) when the response read
-    times out; it must not escape into the reconciler thread."""
+    times out; it must not escape into the reconciler thread. A timeout also
+    confirms nothing about whether the route is actually gone, so -- unlike
+    before this fix -- it must not be treated the same as a confirmed 404:
+    see test_a_probe_timeout_never_touches_the_installed_route for why that
+    distinction matters."""
 
     def _timeout(*_args: object, **_kwargs: object) -> None:
         raise TimeoutError("timed out")
 
     monkeypatch.setattr(caddy_registry.urllib.request, "urlopen", _timeout)
 
-    assert caddy_registry.route_registered("app-x", admin_url="http://127.0.0.1:1") is False
+    assert caddy_registry.route_registered("app-x", admin_url="http://127.0.0.1:1") is True
+    # register() can't tell either, so -- same as before this fix -- it still
+    # declines rather than guessing.
     assert caddy_registry.register("x", 1, admin_url="http://127.0.0.1:1") is False
     caddy_registry.deregister("x", admin_url="http://127.0.0.1:1")
+
+
+# ai: claude-sonnet-5 | 2026-11-29
+def test_route_registered_is_false_only_on_a_confirmed_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _not_found(*_args: object, **_kwargs: object) -> None:
+        raise urllib.error.HTTPError("http://x", 404, "Not Found", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(caddy_registry.urllib.request, "urlopen", _not_found)
+
+    assert caddy_registry.route_registered("app-x", admin_url="http://127.0.0.1:1") is False
+
+
+# ai: claude-sonnet-5 | 2026-11-29
+def test_a_probe_timeout_never_touches_the_installed_route(
+    admin_server: tuple[str, list[tuple[str, str, str | None]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bug this guards against: re-registering after a probe timeout used
+    to unconditionally delete the existing route first, then recreate it with
+    a separate POST -- if that POST also failed (another transient blip is
+    exactly when this matters), the previously healthy route was left offline
+    until the next reconcile. Now a probe timeout makes register() decline
+    outright, so the installed route is never touched by a DELETE, a PUT, or
+    a POST."""
+    url, seen = admin_server
+    assert caddy_registry.register("demo", 8000, admin_url=url) is True
+    seen.clear()
+
+    def _timeout(*_args: object, **_kwargs: object) -> None:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(caddy_registry.urllib.request, "urlopen", _timeout)
+
+    assert caddy_registry.register("demo", 9000, admin_url=url) is False
+    assert seen == [], "a probe timeout must not send any DELETE/POST/PUT to the real admin API"
+
+
+# ai: claude-sonnet-5 | 2026-11-29
+def test_registering_an_existing_route_replaces_it_with_one_put(
+    admin_server: tuple[str, list[tuple[str, str, str | None]]],
+) -> None:
+    """Re-registering a route that's still there must be one atomic PUT, never
+    the old delete-then-separate-POST (see test_a_probe_timeout_never_touches_
+    the_installed_route for why the gap between those two calls matters)."""
+    url, seen = admin_server
+    assert caddy_registry.register("demo", 8000, admin_url=url) is True
+    seen.clear()
+
+    assert caddy_registry.register("demo", 9000, admin_url=url) is True
+
+    methods = [method for method, _path, _origin in seen]
+    assert methods == ["GET", "PUT"]
 
 # ai: claude-opus-5-5 | 2026-11-12
 def test_reconciler_survives_an_error_in_one_pass(monkeypatch: pytest.MonkeyPatch) -> None:
