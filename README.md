@@ -1,93 +1,98 @@
 # Shared-Infra
 
+The local development stack and shared Python package behind all of my apps (Job Hunt
+Assistant, Recipe Organizer, CostcoPrices, STFC Rep Tracker and others). It's checked
+out as `infra/` next to those projects, and it gives each of them:
 
+- **A stable URL.** Every app gets its own `http://<app>.localhost` through one Caddy
+  reverse proxy, even though app ports are assigned at random on each launch.
+- **Shared services.** Redis, MailHog and S3-compatible storage (MinIO) run once for
+  every app, so each app doesn't need its own copy.
+- **`zt-common`.** A small package of code that used to be copied, with small
+  differences, into every project: Caddy route registration, dev-runner helpers and
+  SMTP sending. Now a fix lands in one place and reaches every app.
 
-## Getting started
+---
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## The dev stack
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+`docker compose up -d` starts:
 
-## Add your files
+| Service | Container | Host access | Used for |
+|---|---|---|---|
+| Caddy | `dev_caddy` | `http://*.localhost` (port 80); admin API on `127.0.0.1:7019` | Routes each `<app>.localhost` to that app's current port |
+| Redis 7 | `dev_redis` | `127.0.0.1:16379` | Celery broker, caching, rate limiting |
+| MailHog | `dev_mailhog` | SMTP `127.0.0.1:11025`, UI at `http://mailhog.localhost` | Catches all outgoing dev email; nothing is really delivered |
+| MinIO | `dev_minio` | S3 API `127.0.0.1:9000`, console at `http://minio.localhost` | Object storage for uploaded images |
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+How the stack is set up:
 
+- **Loopback only.** Every port is published on `127.0.0.1`, so nothing is exposed to
+  the network.
+- **Locked-down Caddy admin API.** It's reachable only on the loopback admin port, with
+  an origin check, and is never proxied through port 80.
+- **Pinned images.** Every image is pinned by digest, so the stack doesn't change under
+  you.
+- **Odd ports on purpose.** Some host ports are unusual because Windows Hyper-V reserves
+  ranges that include the defaults; the reasons are commented in `docker-compose.yml`.
+- **One shared network.** Containers share the `dev_infra` Docker network, so an app's
+  own compose file can join it and reach `dev_redis` and the others by name.
+
+### Setup
+
+```bash
+cp .env.example .env    # set MINIO_ROOT_USER / MINIO_ROOT_PASSWORD; REDIS_PASSWORD is optional
+docker compose up -d
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/EvanRoss/shared-infra.git
-git branch -M main
-git push -uf origin main
+
+---
+
+## zt-common
+
+A dependency-free Python package (`zt-common/`) that apps install as an editable path
+dependency:
+
+```toml
+[project]
+dependencies = ["zt-common"]
+
+[tool.uv.sources]
+zt-common = { path = "../infra/zt-common", editable = true }
 ```
 
-## Integrate with your tools
+An app that ships somewhere `../infra` doesn't exist, such as a Windows installer built
+with `--no-dev`, puts it in its `dev` dependency group instead. Docker builds get it
+through `--build-context zt-common=../infra/zt-common`.
 
-* [Set up project integrations](https://gitlab.com/EvanRoss/shared-infra/-/settings/integrations)
+| Module | What it provides |
+|---|---|
+| `caddy_registry` | `register(name, port)` and `deregister(name)` for `name.localhost`, finding the admin port on its own; `register_route()` for custom routes such as path-based frontend/backend splits; and `RouteReconciler`, a background thread that re-registers an app's routes if Caddy restarts and drops them |
+| `devrun` | Helpers for app launcher scripts: `free_port`, `wait_for_port`, `read_env_file`, `kill_process_tree`, `npm_install_needed` |
+| `smtp` | `send_email(SmtpConfig, ...)` for the email an app sends on its own behalf (verification, password resets, digests). STARTTLS verifies the relay's certificate and hostname, and errors never include the password. |
 
-## Collaborate with your team
+A typical app launcher:
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+```python
+from zt_common.caddy_registry import register, deregister
+from zt_common.devrun import free_port
 
-## Test and Deploy
+port = free_port()
+# ... start the server on `port` ...
+register("myapp", port)          # now at http://myapp.localhost
+# ... on shutdown:
+deregister("myapp")
+```
 
-Use the built-in continuous integration in GitLab.
+### Tests
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+```bash
+cd zt-common
+uv run pytest
+```
 
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+---
 
 ## License
-For open source projects, say how it is licensed.
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Source-available under the [PolyForm Strict License 1.0.0](LICENSE). Copyright © 2026
+ZombieTech LLC.
