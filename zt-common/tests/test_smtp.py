@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from email.message import EmailMessage
-from typing import ClassVar, Self
+from typing import ClassVar
 
 import pytest
 
@@ -33,9 +33,12 @@ _MAILHOG_API = "http://127.0.0.1:8890/api/v2"
 
 
 class _FakeSmtp:
-    """Records what send_email does with the connection."""
+    """Records what send_email does with the connection. fail_on maps a call
+    name to the exception it should raise, for exercising send_email's
+    definite-failure vs. accepted-then-teardown-failure paths."""
 
     instances: ClassVar[list[_FakeSmtp]] = []
+    fail_on: ClassVar[dict[str, Exception]] = {}
 
     def __init__(self, host: str, port: int, timeout: float) -> None:
         self.host, self.port, self.timeout = host, port, timeout
@@ -44,26 +47,35 @@ class _FakeSmtp:
         self.starttls_context: ssl.SSLContext | None = None
         _FakeSmtp.instances.append(self)
 
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self.calls.append("quit")
+    def _maybe_fail(self, call: str) -> None:
+        if call in _FakeSmtp.fail_on:
+            raise _FakeSmtp.fail_on[call]
 
     def starttls(self, *, context: ssl.SSLContext | None = None) -> None:
         self.calls.append("starttls")
         self.starttls_context = context
+        self._maybe_fail("starttls")
 
     def login(self, user: str, password: str) -> None:
         self.calls.append(f"login:{user}:{password}")
+        self._maybe_fail("login")
 
     def send_message(self, message: EmailMessage) -> None:
+        self._maybe_fail("send_message")
         self.sent.append(message)
+
+    def quit(self) -> None:
+        self.calls.append("quit")
+        self._maybe_fail("quit")
+
+    def close(self) -> None:
+        self.calls.append("close")
 
 
 @pytest.fixture
 def fake_smtp(monkeypatch: pytest.MonkeyPatch) -> type[_FakeSmtp]:
     _FakeSmtp.instances = []
+    _FakeSmtp.fail_on = {}
     monkeypatch.setattr(smtp.smtplib, "SMTP", _FakeSmtp)
     return _FakeSmtp
 
@@ -131,6 +143,34 @@ def test_failures_become_smtp_delivery_errors_naming_relay_and_reason(
     assert reason in message
     assert "s3cret" not in message
     assert isinstance(excinfo.value, OSError)
+
+
+# ai: claude-sonnet-5 | 2026-11-29
+# 2026-11-28 full review, Medium finding: a QUIT failure after send_message()
+# had already returned used to be reported as a delivery failure like any
+# other, so a caller that retries on error (every digest/verification sender
+# here does) resent mail the relay had already fully accepted.
+def test_a_teardown_failure_after_acceptance_is_not_reported_as_a_delivery_failure(
+    fake_smtp: type[_FakeSmtp], caplog: pytest.LogCaptureFixture
+) -> None:
+    fake_smtp.fail_on = {"quit": smtplib.SMTPServerDisconnected("gone")}
+
+    send_email(_config(), to="a@example.com", subject="s", body_text="b")  # must not raise
+
+    (conn,) = fake_smtp.instances
+    assert len(conn.sent) == 1
+    assert "accepted the message" in caplog.text
+
+
+def test_a_send_failure_is_reported_and_closes_without_quitting(fake_smtp: type[_FakeSmtp]) -> None:
+    fake_smtp.fail_on = {"send_message": smtplib.SMTPDataError(451, b"temporary failure")}
+
+    with pytest.raises(SmtpDeliveryError):
+        send_email(_config(), to="a@example.com", subject="s", body_text="b")
+
+    (conn,) = fake_smtp.instances
+    assert conn.sent == []
+    assert conn.calls == ["close"]
 
 
 def test_unreachable_relay_fails_within_the_timeout() -> None:

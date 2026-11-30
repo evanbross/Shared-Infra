@@ -71,8 +71,21 @@ class SmtpDeliveryError(OSError):
     can be shown to an admin. An OSError, so `except OSError` callers catch it."""
 
 
+# ai: claude-sonnet-5 | 2026-11-29 -- previously the whole conversation, including
+# the __exit__-triggered QUIT, ran inside one try/except: a QUIT that got a bad
+# response (SMTPResponseException, an SMTPException subclass) after send_message()
+# had already returned was reported as a delivery failure like any other. A
+# caller that retries on error (every digest/verification sender here does) then
+# resent mail the relay had already fully accepted. Once send_message() returns,
+# the relay has accepted the message and delivery has happened; only a failure
+# before that point is a real delivery failure.
 def send_email(config: SmtpConfig, *, to: str, subject: str, body_text: str) -> None:
-    """Send one plain-text email. Raises SmtpDeliveryError on any delivery failure."""
+    """Send one plain-text email. Raises SmtpDeliveryError when the relay never
+    accepted the message -- callers may retry safely. Once send_message() below
+    returns, the relay has accepted it and the mail has gone out; a failure
+    tearing the connection down after that point is logged but never raised as
+    SmtpDeliveryError, so a caller that retries on error doesn't resend mail
+    that already went out."""
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = config.from_address
@@ -80,23 +93,43 @@ def send_email(config: SmtpConfig, *, to: str, subject: str, body_text: str) -> 
     message.set_content(body_text)
 
     try:
-        with smtplib.SMTP(config.host, config.port, timeout=config.timeout_seconds) as smtp:
-            if config.use_tls:
-                # ai: claude-sonnet-5 | 2026-11-28 -- smtplib.starttls() with no
-                # context defaults to ssl._create_stdlib_context(), which has
-                # CERT_NONE and check_hostname=False: it encrypts the connection
-                # without checking who's on the other end. A verifying context
-                # catches a relay impersonated on the network before relay
-                # credentials and message contents go out over it.
-                smtp.starttls(context=ssl.create_default_context())
-            if config.user:
-                smtp.login(config.user, config.password)
-            smtp.send_message(message)
+        smtp = smtplib.SMTP(config.host, config.port, timeout=config.timeout_seconds)
     except (OSError, smtplib.SMTPException) as exc:
-        logger.exception("SMTP delivery to %s through %s failed", to, config.relay)
+        logger.exception("SMTP connection to %s failed", config.relay)
         raise SmtpDeliveryError(
             f"Could not send through the SMTP relay {config.relay}: {describe_failure(exc)}"
         ) from exc
+
+    try:
+        if config.use_tls:
+            # ai: claude-sonnet-5 | 2026-11-28 -- smtplib.starttls() with no
+            # context defaults to ssl._create_stdlib_context(), which has
+            # CERT_NONE and check_hostname=False: it encrypts the connection
+            # without checking who's on the other end. A verifying context
+            # catches a relay impersonated on the network before relay
+            # credentials and message contents go out over it.
+            smtp.starttls(context=ssl.create_default_context())
+        if config.user:
+            smtp.login(config.user, config.password)
+        smtp.send_message(message)
+    except (OSError, smtplib.SMTPException) as exc:
+        logger.exception("SMTP delivery to %s through %s failed", to, config.relay)
+        try:
+            smtp.close()
+        except (OSError, smtplib.SMTPException):
+            pass
+        raise SmtpDeliveryError(
+            f"Could not send through the SMTP relay {config.relay}: {describe_failure(exc)}"
+        ) from exc
+
+    try:
+        smtp.quit()
+    except (OSError, smtplib.SMTPException) as exc:
+        logger.warning(
+            "SMTP relay %s accepted the message to %s, but closing the connection"
+            " afterward failed (%s); the message was still sent",
+            config.relay, to, describe_failure(exc),
+        )
 
 
 def describe_failure(exc: BaseException) -> str:
