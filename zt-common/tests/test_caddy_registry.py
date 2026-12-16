@@ -13,9 +13,11 @@ admin server to prove every call caddy_registry makes sends one."""
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -38,7 +40,7 @@ class _Recorder(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"{}")
 
-    do_GET = do_POST = do_DELETE = do_PUT = _record
+    do_GET = do_POST = do_DELETE = do_PUT = do_PATCH = _record
 
     def log_message(self, *_args: object) -> None:
         pass
@@ -237,13 +239,16 @@ def test_a_probe_timeout_never_touches_the_installed_route(
     assert seen == [], "a probe timeout must not send any DELETE/POST/PUT to the real admin API"
 
 
-# ai: claude-sonnet-5 | 2026-11-29
-def test_registering_an_existing_route_replaces_it_with_one_put(
+# ai: claude-sonnet-5-5 | 2026-12-16
+def test_registering_an_existing_route_replaces_it_with_one_patch(
     admin_server: tuple[str, list[tuple[str, str, str | None]]],
 ) -> None:
-    """Re-registering a route that's still there must be one atomic PUT, never
+    """Re-registering a route that's still there must be one atomic PATCH, never
     the old delete-then-separate-POST (see test_a_probe_timeout_never_touches_
-    the_installed_route for why the gap between those two calls matters)."""
+    the_installed_route for why the gap between those two calls matters), and
+    never PUT: Caddy treats PUT on an existing id as an insert and rejects it as
+    a duplicate. This stub accepts any verb, so the verb itself is only proven
+    against the real Caddy by test_re_registering_replaces_the_route_in_the_real_caddy."""
     url, seen = admin_server
     assert caddy_registry.register("demo", 8000, admin_url=url) is True
     seen.clear()
@@ -251,7 +256,52 @@ def test_registering_an_existing_route_replaces_it_with_one_put(
     assert caddy_registry.register("demo", 9000, admin_url=url) is True
 
     methods = [method for method, _path, _origin in seen]
-    assert methods == ["GET", "PUT"]
+    assert methods == ["GET", "PATCH"]
+
+
+# ai: claude-sonnet-5-5 | 2026-12-16
+def _real_caddy_admin_url() -> str:
+    """The real dev Caddy's admin URL, or skip the test when it isn't running."""
+    url = caddy_registry.resolve_admin_url()
+    request = urllib.request.Request(f"{url}/config/", headers={"Origin": url})
+    try:
+        with urllib.request.urlopen(request, timeout=2):
+            return url
+    except OSError:
+        pytest.skip("the shared dev Caddy is not running (cd ../infra && docker-compose up -d)")
+
+
+# ai: claude-sonnet-5-5 | 2026-12-16
+def test_re_registering_replaces_the_route_in_the_real_caddy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The contract the stub server cannot check: the real admin API must accept
+    the update. With PUT it answered 400 "duplicate ID" and register() returned
+    False whenever the route already existed (e.g. a stale one after a crash)."""
+    monkeypatch.setattr(caddy_registry, "_resolved_admin_url", None)
+    url = _real_caddy_admin_url()
+    route_id = "app-zt-common-contract-test"
+
+    def route(port: int) -> dict[str, object]:
+        return {
+            "@id": route_id,
+            "match": [{"host": ["zt-common-contract-test.localhost"]}],
+            "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": f"host.docker.internal:{port}"}]}],
+        }
+
+    try:
+        assert caddy_registry.register_route(route(59001), admin_url=url) is True
+        assert caddy_registry.register_route(route(59002), admin_url=url) is True
+
+        request = urllib.request.Request(f"{url}/id/{route_id}", headers={"Origin": url})
+        with urllib.request.urlopen(request, timeout=3) as response:
+            stored = json.loads(response.read())
+        assert stored["handle"][0]["upstreams"][0]["dial"] == "host.docker.internal:59002"
+        request = urllib.request.Request(f"{url}/config/apps/http/servers/dev/routes", headers={"Origin": url})
+        with urllib.request.urlopen(request, timeout=3) as response:
+            all_routes = json.loads(response.read())
+        assert [r.get("@id") for r in all_routes].count(route_id) == 1, "route was duplicated"
+    finally:
+        caddy_registry.delete_route(route_id, admin_url=url)
+
 
 # ai: claude-opus-5-5 | 2026-11-12
 def test_reconciler_survives_an_error_in_one_pass(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -266,9 +266,9 @@ def route_registered(route_id: str, *, admin_url: str | None = None) -> bool:
     return _route_exists(route_id, admin_url=admin_url) is not False
 
 
-# ai: claude-sonnet-5 | 2026-11-29
+# ai: claude-sonnet-5-5 | 2026-12-16 -- PUT -> PATCH (see the comment at the call)
 def _upsert_route(route_id: str, route: dict, *, admin_url: str, server: str) -> bool:
-    """Create route_id if it doesn't exist, or replace it with a single PUT if
+    """Create route_id if it doesn't exist, or replace it with a single PATCH if
     it does.
 
     Previously every caller unconditionally deleted the existing route and
@@ -290,7 +290,10 @@ def _upsert_route(route_id: str, route: dict, *, admin_url: str, server: str) ->
             f"{admin_url}/id/{route_id}",
             data=json.dumps(route).encode(),
             headers={"Content-Type": "application/json"},
-            method="PUT",
+            # PATCH, not PUT: on an existing array element (routes live in an array)
+            # PUT *inserts* a second copy, and Caddy rejects the config with a
+            # "duplicate ID" 400. PATCH replaces the value in place.
+            method="PATCH",
         )
         if exists
         else _admin_request(
